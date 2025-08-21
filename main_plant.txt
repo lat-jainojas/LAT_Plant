@@ -1,0 +1,285 @@
+		// {
+		// 	/* Cross-platform X-Plane DREF sender — paste inside your 20 Hz block */
+		// 	/* One-time UDP init */
+		// #ifdef _WIN32
+		// 	static int wsa_inited = 0;
+		// 	static SOCKET xp_sock = INVALID_SOCKET;
+		// 	static struct sockaddr_in xp_to;
+		// 	if (!wsa_inited) { WSADATA w; WSAStartup(MAKEWORD(2,2), &w); wsa_inited = 1; }
+		// 	if (xp_sock == INVALID_SOCKET) {
+		// 		xp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		// 		memset(&xp_to, 0, sizeof xp_to);
+		// 		xp_to.sin_family = AF_INET;
+		// 		xp_to.sin_port   = htons(49000);                              /* X-Plane default */
+		// 		inet_pton(AF_INET, "127.0.0.1", &xp_to.sin_addr);             /* change if remote */
+		// 		BOOL yes = TRUE; setsockopt(xp_sock, SOL_SOCKET, SO_BROADCAST,
+		// 									(const char*)&yes, sizeof(yes));
+		// 	}
+		// #else
+		// 	static int xp_sock = -1;
+		// 	static struct sockaddr_in xp_to;
+		// 	if (xp_sock < 0) {
+		// 		xp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		// 		memset(&xp_to, 0, sizeof xp_to);
+		// 		xp_to.sin_family = AF_INET;
+		// 		xp_to.sin_port   = htons(49000);                              /* X-Plane default */
+		// 		inet_pton(AF_INET, "192.168.144.30", &xp_to.sin_addr);             /* change if remote */
+		// 		int yes = 1; setsockopt(xp_sock, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+		// 	}
+		// #endif
+
+		// 	/* Helper to send a DREF write packet (509 bytes) *
+		// #ifndef XP_SEND_DREF
+		// #define XP_SEND_DREF(PATH_STR, VALUE_FLOAT) do {                              
+		// 		uint8_t _pkt[509]; memset(_pkt, 0, sizeof(_pkt));                   
+		// 		memcpy(_pkt, "DREF", 4);                                            
+		// 		float _v = (float)(VALUE_FLOAT); memcpy(_pkt+5, &_v, 4);              
+		// 		const char *_p = (PATH_STR); size_t _n = strlen(_p);                  
+		// 		if (_n > 499) _n = 499; memcpy(_pkt+9, _p, _n);                       
+		// 		sendto(xp_sock, (const char*)_pkt, sizeof(_pkt), 0,                   
+		// 			(struct sockaddr*)&xp_to, sizeof(xp_to));                      
+		// 	} while(0)
+		// #endif
+
+		// 	/* Take control of aircraft motion (send once) */
+		// 	static int planepath_overridden = 0;
+		// 	if (!planepath_overridden) {
+		// 		XP_SEND_DREF("sim/operation/override/override_planepath",   1.0f);
+		// 		XP_SEND_DREF("sim/operation/override/override_planepath[0]",1.0f); /* compatibility */
+		// 		planepath_overridden = 1;
+		// 	}
+
+		// 	/* Map NED -> X-Plane local and send state */
+		// 	const float RAD2DEG = 57.29577951308232f;
+
+		// 	/* NED -> local (X=East, Y=Up, Z=South) */
+		// 	float local_x  =  vehicle.pos_ned[1];
+		// 	float local_y  = -vehicle.pos_ned[2];
+		// 	float local_z  = -vehicle.pos_ned[0];
+
+		// 	float local_vx =  vehicle.V_ned_gnd[1];
+		// 	float local_vy = -vehicle.V_ned_gnd[2];
+		// 	float local_vz = -vehicle.V_ned_gnd[0];
+
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_x",  local_x);
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_y",  local_y);
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_z",  local_z);
+
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_vx", local_vx);
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_vy", local_vy);
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_vz", local_vz);
+
+		// 	/* Euler angles in radians */
+		// 	XP_SEND_DREF("sim/flightmodel/position/phi",      vehicle.phi);
+		// 	XP_SEND_DREF("sim/flightmodel/position/theta",    vehicle.theta);
+		// 	XP_SEND_DREF("sim/flightmodel/position/psi",      vehicle.psi);
+
+		// 	/* Body rates expected in deg/s */
+		// 	XP_SEND_DREF("sim/flightmodel/position/P",        vehicle.p * RAD2DEG);
+		// 	XP_SEND_DREF("sim/flightmodel/position/Q",        vehicle.q * RAD2DEG);
+		// 	XP_SEND_DREF("sim/flightmodel/position/R",        vehicle.r * RAD2DEG);
+
+		// #ifdef XP_SEND_DREF
+		// #undef XP_SEND_DREF
+		// #endif
+		// }
+		// {
+		// 	/* ===== Paste inside your 20 Hz block: LLA -> X-Plane local_x/y/z (no functions) ===== */
+
+		// 	/* ---- One-time UDP init (cross-platform) ---- */
+		// 	#ifdef _WIN32
+		// 		static int wsa_inited = 0;
+		// 		static SOCKET xp_sock = INVALID_SOCKET;
+		// 	#else
+		// 		static int xp_sock = -1;
+		// 	#endif
+		// 	static struct sockaddr_in xp_to;
+
+		// 	#ifndef XP_HOST
+		// 	#define XP_HOST "192.168.144.30"   /* change if X-Plane is remote */
+		// 	#endif
+		// 	#ifndef XP_PORT
+		// 	#define XP_PORT 49000
+		// 	#endif
+
+		// 	#ifdef _WIN32
+		// 		if (!wsa_inited) { WSADATA w; WSAStartup(MAKEWORD(2,2), &w); wsa_inited = 1; }
+		// 		if (xp_sock == INVALID_SOCKET) {
+		// 			xp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		// 			memset(&xp_to, 0, sizeof xp_to);
+		// 			xp_to.sin_family = AF_INET;
+		// 			xp_to.sin_port   = htons(XP_PORT);
+		// 			inet_pton(AF_INET, XP_HOST, &xp_to.sin_addr);
+		// 			BOOL yes = TRUE; setsockopt(xp_sock, SOL_SOCKET, SO_BROADCAST, (const char*)&yes, sizeof(yes));
+		// 		}
+		// 	#else
+		// 		if (xp_sock < 0) {
+		// 			xp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		// 			memset(&xp_to, 0, sizeof xp_to);
+		// 			xp_to.sin_family = AF_INET;
+		// 			xp_to.sin_port   = htons(XP_PORT);
+		// 			inet_pton(AF_INET, XP_HOST, &xp_to.sin_addr);
+		// 			int yes = 1; setsockopt(xp_sock, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+		// 		}
+		// 	#endif
+
+		// 	/* ---- Minimal DREF sender (fixed 509-byte packet) ---- */
+		// 	#ifndef XP_SEND_DREF
+		// 	#define XP_SEND_DREF(PATH_STR, VALUE_FLOAT) do {                               
+		// 		uint8_t _pkt[509]; memset(_pkt, 0, sizeof(_pkt));                           
+		// 		memcpy(_pkt, "DREF", 4);                                                    
+		// 		float _v = (float)(VALUE_FLOAT); memcpy(_pkt+5, &_v, 4);                   
+		// 		const char *_p = (PATH_STR); size_t _n = strlen(_p); if (_n > 499) _n = 499;
+		// 		memcpy(_pkt+9, _p, _n);                                                    
+		// 		sendto(xp_sock, (const char*)_pkt, sizeof(_pkt), 0,                         
+		// 			(struct sockaddr*)&xp_to, sizeof(xp_to));                            
+		// 	} while(0)
+		// 	#endif
+
+		// 	/* ---- Take control once ---- */
+		// 	static int planepath_overridden = 0;
+		// 	if (!planepath_overridden) {
+		// 		XP_SEND_DREF("sim/operation/override/override_planepath",    1.0f);
+		// 		XP_SEND_DREF("sim/operation/override/override_planepath[0]", 1.0f);
+		// 		planepath_overridden = 1;
+		// 	}
+
+		// 	/* ---- Lock origin once (first LLA becomes local (0,0,0)) ---- */
+		// 	static int origin_set = 0;
+		// 	static double lat0_deg = 0.0, lon0_deg = 0.0, h0_m = 0.0;
+		// 	if (!origin_set) {
+		// 		lat0_deg = vehicle.lat;    /* degrees */
+		// 		lon0_deg = vehicle.lon;    /* degrees */
+		// 		h0_m     = vehicle.alt_msl;    /* meters MSL */
+		// 		origin_set = 1;
+		// 	}
+
+		// 	/* ---- Constants (WGS-84) ---- */
+		// 	const double a  = 6378137.0;
+		// 	const double f  = 1.0/298.257223563;
+		// 	const double e2 = f*(2.0 - f);
+		// 	const double DEG2RAD = 0.017453292519943295;
+
+		// 	/* ---- Current LLA from plant ---- */
+		// 	double lat_deg = vehicle.lat;
+		// 	double lon_deg = vehicle.lon;
+		// 	double h_m     = vehicle.alt_msl;      /* meters MSL */
+
+		// 	/* ---- LLA0 -> ECEF0 ---- */
+		// 	double phi0 = lat0_deg * DEG2RAD;
+		// 	double lam0 = lon0_deg * DEG2RAD;
+		// 	double s0 = sin(phi0), c0 = cos(phi0);
+		// 	double N0 = a / sqrt(1.0 - e2*s0*s0);
+		// 	double rho0 = (N0 + h0_m)*c0;
+		// 	double x0 = rho0 * cos(lam0);
+		// 	double y0 = rho0 * sin(lam0);
+		// 	double z0 = (N0*(1.0 - e2) + h0_m)*s0;
+
+		// 	/* ---- LLA -> ECEF ---- */
+		// 	double phi = lat_deg * DEG2RAD;
+		// 	double lam = lon_deg * DEG2RAD;
+		// 	double s = sin(phi), c = cos(phi);
+		// 	double N = a / sqrt(1.0 - e2*s*s);
+		// 	double rho = (N + h_m)*c;
+		// 	double x = rho * cos(lam);
+		// 	double y = rho * sin(lam);
+		// 	double z = (N*(1.0 - e2) + h_m)*s;
+
+		// 	/* ---- dECEF ---- */
+		// 	double dEx = x - x0;
+		// 	double dEy = y - y0;
+		// 	double dEz = z - z0;
+
+		// 	/* ---- ECEF -> ENU at origin ---- */
+		// 	double slam0 = sin(lam0), clam0 = cos(lam0);
+		// 	double En = -clam0*s0*dEx - s0*slam0*dEy + c0*dEz;      /* North  */
+		// 	double Ee = -slam0*dEx   + clam0*dEy;                   /* East   */
+		// 	double Eu =  c0*clam0*dEx + c0*slam0*dEy + s0*dEz;      /* Up     */
+
+		// 	/* ---- ENU -> X-Plane local (canonical): X=+E, Y=+U, Z=−N ---- */
+		// 	float local_x =  (float)Ee;
+		// 	float local_y =  (float)Eu;
+		// 	float local_z =  (float)(-En);
+
+		// 	/* ---- Publish only positions ---- */
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_x", local_x);
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_y", local_y);
+		// 	XP_SEND_DREF("sim/flightmodel/position/local_z", local_z);
+
+		// 	/* clean macro if you like
+		// 	#ifdef XP_SEND_DREF
+		// 	#undef XP_SEND_DREF
+		// 	#endif
+		// 	*/
+		// 	/* ===== end paste ===== */
+
+		// }
+
+		{
+    // /* VEHX sender: "VEHX\0" + int32 p + double lat + double lon + double ele(m) + float hdg_true + float pitch + float roll */
+	// 		#ifdef _WIN32
+	// 			static int wsa_inited = 0;
+	// 			static SOCKET xp_sock = INVALID_SOCKET;
+	// 			static struct sockaddr_in xp_to;
+	// 			if (!wsa_inited) { WSADATA w; WSAStartup(MAKEWORD(2,2), &w); wsa_inited = 1; }
+	// 			if (xp_sock == INVALID_SOCKET) {
+	// 				xp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	// 				memset(&xp_to, 0, sizeof xp_to);
+	// 				xp_to.sin_family = AF_INET;
+	// 				xp_to.sin_port   = htons(49000);                              /* X-Plane default */
+	// 				inet_pton(AF_INET, "172.17.188.75", &xp_to.sin_addr);             /* change if remote */
+	// 			}
+	// 		#else
+	// 			static int xp_sock = -1;
+	// 			static struct sockaddr_in xp_to;
+	// 			if (xp_sock < 0) {
+	// 				xp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	// 				memset(&xp_to, 0, sizeof xp_to);
+	// 				xp_to.sin_family = AF_INET;
+	// 				xp_to.sin_port   = htons(49000);                              /* X-Plane default */
+	// 				inet_pton(AF_INET, "172.20.96.1", &xp_to.sin_addr);             /* change if remote */
+	// 			}
+	// 		#endif
+
+	// 			const float RAD2DEG = 57.29577951308232f;
+
+	// 			/* Build perfectly-packed VEHX payload (little-endian on x86/ARM64) */
+	// 			uint8_t pkt[45];
+	// 			size_t off = 0;
+
+	// 			/* Header "VEHX" + NUL */
+	// 			pkt[0] = 'V'; pkt[1] = 'E'; pkt[2] = 'H'; pkt[3] = 'X'; pkt[4] = 0; off = 5;
+
+	// 			/* Plane index (int32) */
+	// 			int32_t p = 0;                                                     /* 0 = main aircraft */
+	// 			memcpy(pkt + off, &p, 4); off += 4;
+
+	// 			/* Geodetic position (degrees, meters MSL) */
+	// 			// double dat_lat = (double)vehicle.lat;                          /* degrees */
+	// 			// double dat_lon = (double)vehicle.lon;                          /* degrees */
+	// 			// double dat_ele = (double)vehicle.alt_msl;                        /* meters MSL */
+	// 			double dat_lat = (double)(s_gnc_parsed_data.lat/10000000.0);                          /* degrees */
+	// 			double dat_lon = (double)(s_gnc_parsed_data.lon/10000000.0);                         /* degrees */
+	// 			double dat_ele = (double)(s_gnc_parsed_data.alt/100.0);                        /* meters MSL */
+	// 			memcpy(pkt + off, &dat_lat, 8); off += 8;
+	// 			memcpy(pkt + off, &dat_lon,  8); off += 8;
+	// 			memcpy(pkt + off, &dat_ele,  8); off += 8;
+
+	// 			/* Attitude (degrees) — heading true, pitch, roll */
+	// 			float veh_psi_true = (float)(s_gnc_parsed_data.yaw * RAD2DEG);               /* deg true */
+	// 			/* normalize to [0,360) without <math.h> */
+	// 			while (veh_psi_true < 0.0f)   veh_psi_true += 360.0f;
+	// 			while (veh_psi_true >= 360.0f) veh_psi_true -= 360.0f;
+
+	// 			float veh_the = (float)(s_gnc_parsed_data.roll * RAD2DEG);                  /* pitch deg */
+	// 			float veh_phi = (float)(s_gnc_parsed_data.pitch   * RAD2DEG);                  /* roll deg */
+	// 			memcpy(pkt + off, &veh_psi_true, 4); off += 4;
+	// 			memcpy(pkt + off, &veh_the,     4); off += 4;
+	// 			memcpy(pkt + off, &veh_phi,     4); off += 4;
+
+	// 			/* Send */
+	// 		#ifdef _WIN32
+	// 			sendto(xp_sock, (const char*)pkt, (int)off, 0, (struct sockaddr*)&xp_to, sizeof xp_to);
+	// 		#else
+	// 			sendto(xp_sock, pkt, off, 0, (struct sockaddr*)&xp_to, sizeof xp_to);
+	// 		#endif
