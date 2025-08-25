@@ -28,7 +28,7 @@
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <stdint.h>
-
+#include <stdbool.h>
 #include "plant.h"
 #include "aero.h"
 #include "common_variable.h"
@@ -318,270 +318,390 @@ void* main_rt()
 		{
 			/* ---------- single-shot latch block (paste into your 100 Hz if-block) ---------- */
 
-			
+			bool methodflag = 0; // true = Direct, false = VEHX
 
-			/* Read NED from your existing data structure (these must be available in scope) */
-			float local_ned_x = s_gnc_parsed_data.pos_ned[0];
-			float local_ned_y = s_gnc_parsed_data.pos_ned[1];
-			float local_ned_z = s_gnc_parsed_data.pos_ned[2];
+			if (methodflag==1) {
+					/* Direct method: read X-Plane UDP RREF packets directly */
+								/* Read NED from your existing data structure (these must be available in scope) */
+				float local_ned_x = s_gnc_parsed_data.pos_ned[0];
+				float local_ned_y = s_gnc_parsed_data.pos_ned[1];
+				float local_ned_z = s_gnc_parsed_data.pos_ned[2];
 
-			printf("XPLANE NED: %f %f %f\n", local_ned_x, local_ned_y, local_ned_z);
+				printf("XPLANE NED: %f %f %f\n", local_ned_x, local_ned_y, local_ned_z);
 
-			/* Convert NED -> EUS (X+ = East, Y+ = Up, Z+ = South) */
-			float local_eus_x = local_ned_y;
-			float local_eus_y = -local_ned_z;
-			float local_eus_z = -local_ned_x;
+				/* Convert NED -> EUS (X+ = East, Y+ = Up, Z+ = South) */
+				float local_eus_x = local_ned_y;
+				float local_eus_y = -local_ned_z;
+				float local_eus_z = -local_ned_x;
 
-			/* Persistent state for single-shot RREF read */
-			static int udp_sock = -1;
-			static int subscribed = 0;
-			static int grabbed = 0;            /* becomes 1 after first packet stored */
-			static struct sockaddr_in xp_addr = {0};
+				/* Persistent state for single-shot RREF read */
+				static int udp_sock = -1;
+				static int subscribed = 0;
+				static int grabbed = 0;            /* becomes 1 after first packet stored */
+				static struct sockaddr_in xp_addr = {0};
 
-			/* latched (first-packet) values - persistent */
-			static float local_x_1 = NAN;
-			static float local_y_1 = NAN;
-			static float local_z_1 = NAN;
+				/* latched (first-packet) values - persistent */
+				static float local_x_1 = NAN;
+				static float local_y_1 = NAN;
+				static float local_z_1 = NAN;
 
-			/* bias values you want to use later (persistent) */
-			static float bias_x = 0.0f;
-			static float bias_y = 0.0f;
-			static float bias_z = 0.0f;
-			
-			/* one-time socket creation */
-			if (udp_sock == -1) {
+				/* bias values you want to use later (persistent) */
+				static float bias_x = 0.0f;
+				static float bias_y = 0.0f;
+				static float bias_z = 0.0f;
 				
-				udp_sock = socket(AF_INET, SOCK_DGRAM, 0);
-				printf("Created UDP socket: %d\n", udp_sock);
-				if (udp_sock >= 0) {
-					struct sockaddr_in bind_addr = {0};
-					bind_addr.sin_family = AF_INET;
-					bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-					bind_addr.sin_port = htons(0);   /* any local port */
-					bind(udp_sock, (struct sockaddr*)&bind_addr, sizeof(bind_addr));
-					int f = fcntl(udp_sock, F_GETFL, 0);
-					fcntl(udp_sock, F_SETFL, f | O_NONBLOCK); /* non-blocking recvfrom */
-					xp_addr.sin_family = AF_INET;
-					xp_addr.sin_port   = htons(49000);
-					inet_pton(AF_INET, "172.20.96.1", &xp_addr.sin_addr);			
+				/* one-time socket creation */
+				if (udp_sock == -1) {
 					
-				} else {
-					printf(stderr, "Failed to create UDP socket");
-					/* socket creation failed - handle as you prefer */
-				}
-			}
-
-
-			/* send subscriptions once (idx=1,2,3) */
-			if (!subscribed && udp_sock >= 0) {
-				int freq = 50;
-				char pkt[413];
-				
-
-				memset(pkt,0,sizeof(pkt));
-				memcpy(pkt,"RREF\0",5);
-				memcpy(pkt+5,&freq,4);
-				int idx = 1; memcpy(pkt+9,&idx,4);
-				strncpy(pkt+13,"sim/flightmodel/position/local_x",400);
-				sendto(udp_sock, pkt, sizeof(pkt), 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr));
-
-				memset(pkt,0,sizeof(pkt));
-				memcpy(pkt,"RREF\0",5);
-				memcpy(pkt+5,&freq,4);
-				idx = 2; memcpy(pkt+9,&idx,4);
-				strncpy(pkt+13,"sim/flightmodel/position/local_y",400);
-				sendto(udp_sock, pkt, sizeof(pkt), 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr));
-
-				memset(pkt,0,sizeof(pkt));
-				memcpy(pkt,"RREF\0",5);
-				memcpy(pkt+5,&freq,4);
-				idx = 3; memcpy(pkt+9,&idx,4);
-				strncpy(pkt+13,"sim/flightmodel/position/local_z",400);
-				sendto(udp_sock, pkt, sizeof(pkt), 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr));
-				subscribed = 1;
-			}
-
-			/* If we've already grabbed the first packet, skip receiving */
-			if (grabbed) {
-				/* bias_x, bias_y, bias_z (and local_x_1 etc.) are available for use here */
-			} 
-			
-			else if (udp_sock >= 0) {
-				
-				/* try to receive exactly once (non-blocking). on success, parse whole packet and latch */
-				unsigned char buf[1500];
-				struct sockaddr_in from; socklen_t fromlen = sizeof(from);
-				int n = recvfrom(udp_sock, (char*)buf, sizeof(buf), 0, (struct sockaddr*)&from, &fromlen);
-				
-				if (n > 0 && n >= 5 && memcmp(buf, "RREF,", 5) == 0) {
-					int off = 5;
-					int have_x = 0, have_y = 0, have_z = 0;
-					printf("Code is here: Received RREF packet with %d bytes\n", n);
-					/* reset latched storage to detect missing indices in this packet */
-					local_x_1 = NAN; local_y_1 = NAN; local_z_1 = NAN;
-
-					while (off + 8 <= n) {
-						int idx; float val;
-						memcpy(&idx, buf + off + 0, 4);
-						memcpy(&val, buf + off + 4, 4);
-						off += 8;
-						printf("RREF idx=%d val=%.3f\n", idx, val);
-						if (idx == 1) { local_x_1 = val; have_x = 1; }
-						else if (idx == 2) { local_y_1 = val; have_y = 1; }
-						else if (idx == 3) { local_z_1 = val; have_z = 1; }
-					}
-
-					/* compute bias only after parsing the whole packet.
-					require at least X and Y to be present (change condition if you need Z too) */
-					if (have_x && have_y) {
-						bias_x = local_eus_x - local_x_1;
-						bias_y = local_eus_y - local_y_1;
-						bias_z = have_z ? (local_eus_z - local_z_1) : 0.0f;
-
-						/* latched the first packet values; socket no longer needed */
-						grabbed = 1;
-						close(udp_sock);
-						udp_sock = -2; /* mark closed; ensures no further activity */
-
-						/* optional: one-line confirmation (remove if you don't want prints) */
-						printf("Latched first RREF: local_x_1=%.3f  local_y_1=%.3f  local_z_1=%.3f\n",
-							local_x_1, local_y_1, local_z_1);
-						printf("Computed bias: bias_x=%.3f  bias_y=%.3f  bias_z=%.3f\n",
-							bias_x, bias_y, bias_z);
-					} else {
-						/* this packet didn't contain both X and Y: ignore and wait for next packet */
-					}
-				}
-				/* if n <= 0, no data available yet (EAGAIN/EWOULDBLOCK) or error - do nothing this iteration */
-			}
-
-			/* After this block:
-			- use bias_x, bias_y, bias_z anywhere below in your code (they persist).
-			- this receive/subscription logic will not run again after the first successful packet is latched.
-			*/
-			/* ------------------------------------------------------------------------------------- */
-
-
-						/* persistent send-only socket (created once) */
-						/* persistent send-only socket (created once) */
-			/* persistent send-only socket (created once) */
-			static int send_sock = -1;
-			if (send_sock == -1) {
-				send_sock = socket(AF_INET, SOCK_DGRAM, 0);
-				if (send_sock >= 0) {
-					printf("Created send UDP socket: %d\n", send_sock);
-				} else {
-					perror("Failed to create send socket");
-				}
-			}
-
-			/* Only run the sending logic if we've latched bias (grabbed==1) */
-			if (grabbed && send_sock >= 0) {
-				/* --- Compute final values for this iteration --- */
-				float final_x = local_eus_x + bias_x;
-				float final_y = local_eus_y + bias_y;
-				float final_z = local_eus_z + bias_z;
-
-				/* --- Send DREF packets - MUST be exactly 509 bytes each --- */
-				char dpk[509];  // Fixed size for DREF packets
-				
-				/* 1) Set override_planepath = 1.0 (enable external planepath override) */
-				memset(dpk, 0, sizeof(dpk));  // Clear entire packet
-				memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
-				float override_val = 1.0f;
-				memcpy(dpk + 5, &override_val, 4);  // 4-byte float at offset 5
-				strcpy(dpk + 9, "sim/operation/override/override_planepath[0]");  // String at offset 9
-				// Packet is already zero-padded to 509 bytes by memset
-				
-				if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
-					perror("Failed to send override packet");
-				}
-
-				/* 2) Send local_x */
-				memset(dpk, 0, sizeof(dpk));  // Clear entire packet
-				memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
-				memcpy(dpk + 5, &final_x, 4); // 4-byte float at offset 5
-				strcpy(dpk + 9, "sim/flightmodel/position/local_x");  // String at offset 9
-				
-				if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
-					perror("Failed to send local_x packet");
-				}
-
-				/* 3) Send local_y */
-				memset(dpk, 0, sizeof(dpk));  // Clear entire packet
-				memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
-				final_y = final_y;
-				memcpy(dpk + 5, &final_y, 4); // 4-byte float at offset 5
-				strcpy(dpk + 9, "sim/flightmodel/position/local_y");  // String at offset 9
-				
-				if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
-					perror("Failed to send local_y packet");
-				}
-
-				/* 4) Send local_z */
-				memset(dpk, 0, sizeof(dpk));  // Clear entire packet
-				memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
-				memcpy(dpk + 5, &final_z, 4); // 4-byte float at offset 5
-				strcpy(dpk + 9, "sim/flightmodel/position/local_z");  // String at offset 9
-				
-				if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
-					perror("Failed to send local_z packet");
-				}
-
-
-
-			float dt = 1.0/(s_task_scheduler.xplane_sil_refresh_rate);
-							/* 5) Send roll (phi) */
-			memset(dpk, 0, sizeof(dpk));
-			memcpy(dpk, "DREF\0", 5);
-			float roll_final =  s_gnc_parsed_data.roll* (180.0f/3.1415f); // convert degrees to radians
-			static float roll_final_last = 0.0f;
-			
-			roll_final_last = roll_final_last +  (dt/(dt+(1.0/(2.0*3.1415*10.0))))*(roll_final - roll_final_last); // simple low pass filter with 5 Hz cutoff
-			roll_final_last = roll_final;
-
-			memcpy(dpk + 5, &roll_final, 4);  // float roll angle in deg
-			strcpy(dpk + 9, "sim/flightmodel/position/phi");
-			if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
-				perror("Failed to send roll packet");
-			}
-
-			printf("Roll sent to X-Plane: %.3f radians\n", s_gnc_parsed_data.roll);
-
-		
-			/* 6) Send pitch (theta) */
-			memset(dpk, 0, sizeof(dpk));
-			memcpy(dpk, "DREF\0", 5);
-			float pitch_final=  s_gnc_parsed_data.pitch* (180.0f/3.1415f);
-			static float pitch_final_last = 0.0f;
-
-			pitch_final = pitch_final_last + (dt/(dt+(1.0/(2.0*3.1415*10.0))))*(pitch_final - pitch_final_last); // simple low pass filter with 5 Hz cutoff
-			pitch_final_last = pitch_final;
-
-			memcpy(dpk + 5, &pitch_final, 4); // float pitch angle in deg
-			strcpy(dpk + 9, "sim/flightmodel/position/theta");
-			if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
-				perror("Failed to send pitch packet");
-			}
-
-			/* 7) Send yaw (psi) */
-			memset(dpk, 0, sizeof(dpk));
-			memcpy(dpk, "DREF\0", 5);
-			float yaw_final=  s_gnc_parsed_data.yaw* (180.0f/3.1415f);
-			memcpy(dpk + 5, &yaw_final, 4);   // float yaw angle in deg
-			strcpy(dpk + 9, "sim/flightmodel/position/psi");
-			if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
-				perror("Failed to send yaw packet");
-			}
-
-
-				/* Debug output (optional - remove in production) */
-				//printf("Sent 4 DREF packets (509 bytes each): X=%.3f Y=%.3f Z=%.3f\n", final_x, final_y, final_z);
-			}
-
-
-			/* ---------------------------------------------------------------------------------- */
+					udp_sock = socket(AF_INET, SOCK_DGRAM, 0);
+					printf("Created UDP socket: %d\n", udp_sock);
+					if (udp_sock >= 0) {
+						struct sockaddr_in bind_addr = {0};
+						bind_addr.sin_family = AF_INET;
+						bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+						bind_addr.sin_port = htons(0);   /* any local port */
+						bind(udp_sock, (struct sockaddr*)&bind_addr, sizeof(bind_addr));
+						int f = fcntl(udp_sock, F_GETFL, 0);
+						fcntl(udp_sock, F_SETFL, f | O_NONBLOCK); /* non-blocking recvfrom */
+						xp_addr.sin_family = AF_INET;
+						xp_addr.sin_port   = htons(49000);
+						inet_pton(AF_INET, "172.20.96.1", &xp_addr.sin_addr);			
 						
+					} else {
+						printf(stderr, "Failed to create UDP socket");
+						/* socket creation failed - handle as you prefer */
+					}
+				}
+
+
+				/* send subscriptions once (idx=1,2,3) */
+				if (!subscribed && udp_sock >= 0) {
+					int freq = 50;
+					char pkt[413];
+					
+
+					memset(pkt,0,sizeof(pkt));
+					memcpy(pkt,"RREF\0",5);
+					memcpy(pkt+5,&freq,4);
+					int idx = 1; memcpy(pkt+9,&idx,4);
+					strncpy(pkt+13,"sim/flightmodel/position/local_x",400);
+					sendto(udp_sock, pkt, sizeof(pkt), 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr));
+
+					memset(pkt,0,sizeof(pkt));
+					memcpy(pkt,"RREF\0",5);
+					memcpy(pkt+5,&freq,4);
+					idx = 2; memcpy(pkt+9,&idx,4);
+					strncpy(pkt+13,"sim/flightmodel/position/local_y",400);
+					sendto(udp_sock, pkt, sizeof(pkt), 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr));
+
+					memset(pkt,0,sizeof(pkt));
+					memcpy(pkt,"RREF\0",5);
+					memcpy(pkt+5,&freq,4);
+					idx = 3; memcpy(pkt+9,&idx,4);
+					strncpy(pkt+13,"sim/flightmodel/position/local_z",400);
+					sendto(udp_sock, pkt, sizeof(pkt), 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr));
+					subscribed = 1;
+				}
+
+				/* If we've already grabbed the first packet, skip receiving */
+				if (grabbed) {
+					/* bias_x, bias_y, bias_z (and local_x_1 etc.) are available for use here */
+				} 
+				
+				else if (udp_sock >= 0) {
+					
+					/* try to receive exactly once (non-blocking). on success, parse whole packet and latch */
+					unsigned char buf[1500];
+					struct sockaddr_in from; socklen_t fromlen = sizeof(from);
+					int n = recvfrom(udp_sock, (char*)buf, sizeof(buf), 0, (struct sockaddr*)&from, &fromlen);
+					
+					if (n > 0 && n >= 5 && memcmp(buf, "RREF,", 5) == 0) {
+						int off = 5;
+						int have_x = 0, have_y = 0, have_z = 0;
+						printf("Code is here: Received RREF packet with %d bytes\n", n);
+						/* reset latched storage to detect missing indices in this packet */
+						local_x_1 = NAN; local_y_1 = NAN; local_z_1 = NAN;
+
+						while (off + 8 <= n) {
+							int idx; float val;
+							memcpy(&idx, buf + off + 0, 4);
+							memcpy(&val, buf + off + 4, 4);
+							off += 8;
+							printf("RREF idx=%d val=%.3f\n", idx, val);
+							if (idx == 1) { local_x_1 = val; have_x = 1; }
+							else if (idx == 2) { local_y_1 = val; have_y = 1; }
+							else if (idx == 3) { local_z_1 = val; have_z = 1; }
+						}
+
+						/* compute bias only after parsing the whole packet.
+						require at least X and Y to be present (change condition if you need Z too) */
+						if (have_x && have_y) {
+							bias_x = local_eus_x - local_x_1;
+							bias_y = local_eus_y - local_y_1;
+							bias_z = have_z ? (local_eus_z - local_z_1) : 0.0f;
+
+							/* latched the first packet values; socket no longer needed */
+							grabbed = 1;
+							close(udp_sock);
+							udp_sock = -2; /* mark closed; ensures no further activity */
+
+							/* optional: one-line confirmation (remove if you don't want prints) */
+							printf("Latched first RREF: local_x_1=%.3f  local_y_1=%.3f  local_z_1=%.3f\n",
+								local_x_1, local_y_1, local_z_1);
+							printf("Computed bias: bias_x=%.3f  bias_y=%.3f  bias_z=%.3f\n",
+								bias_x, bias_y, bias_z);
+						} else {
+							/* this packet didn't contain both X and Y: ignore and wait for next packet */
+						}
+					}
+					/* if n <= 0, no data available yet (EAGAIN/EWOULDBLOCK) or error - do nothing this iteration */
+				}
+
+				/* After this block:
+				- use bias_x, bias_y, bias_z anywhere below in your code (they persist).
+				- this receive/subscription logic will not run again after the first successful packet is latched.
+				*/
+				/* ------------------------------------------------------------------------------------- */
+
+
+							/* persistent send-only socket (created once) */
+							/* persistent send-only socket (created once) */
+				/* persistent send-only socket (created once) */
+				static int send_sock = -1;
+				if (send_sock == -1) {
+					send_sock = socket(AF_INET, SOCK_DGRAM, 0);
+					if (send_sock >= 0) {
+						printf("Created send UDP socket: %d\n", send_sock);
+					} else {
+						perror("Failed to create send socket");
+					}
+				}
+
+				/* Only run the sending logic if we've latched bias (grabbed==1) */
+				if (grabbed && send_sock >= 0) {
+					/* --- Compute final values for this iteration --- */
+					float final_x = local_eus_x + bias_x;
+					float final_y = local_eus_y + bias_y;
+					float final_z = local_eus_z + bias_z;
+
+					/* --- Send DREF packets - MUST be exactly 509 bytes each --- */
+					char dpk[509];  // Fixed size for DREF packets
+					
+					/* 1) Set override_planepath = 1.0 (enable external planepath override) */
+					memset(dpk, 0, sizeof(dpk));  // Clear entire packet
+					memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
+					float override_val = 1.0f;
+					memcpy(dpk + 5, &override_val, 4);  // 4-byte float at offset 5
+					strcpy(dpk + 9, "sim/operation/override/override_planepath[0]");  // String at offset 9
+					// Packet is already zero-padded to 509 bytes by memset
+					
+					if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+						perror("Failed to send override packet");
+					}
+
+					/* 2) Send local_x */
+					memset(dpk, 0, sizeof(dpk));  // Clear entire packet
+					memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
+					memcpy(dpk + 5, &final_x, 4); // 4-byte float at offset 5
+					strcpy(dpk + 9, "sim/flightmodel/position/local_x");  // String at offset 9
+					
+					if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+						perror("Failed to send local_x packet");
+					}
+
+					/* 3) Send local_y */
+					memset(dpk, 0, sizeof(dpk));  // Clear entire packet
+					memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
+					final_y = final_y;
+					memcpy(dpk + 5, &final_y, 4); // 4-byte float at offset 5
+					strcpy(dpk + 9, "sim/flightmodel/position/local_y");  // String at offset 9
+					
+					if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+						perror("Failed to send local_y packet");
+					}
+
+					/* 4) Send local_z */
+					memset(dpk, 0, sizeof(dpk));  // Clear entire packet
+					memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
+					memcpy(dpk + 5, &final_z, 4); // 4-byte float at offset 5
+					strcpy(dpk + 9, "sim/flightmodel/position/local_z");  // String at offset 9
+					
+					if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+						perror("Failed to send local_z packet");
+					}
+
+
+
+				float dt = 1.0/(s_task_scheduler.xplane_sil_refresh_rate);
+								/* 5) Send roll (phi) */
+				memset(dpk, 0, sizeof(dpk));
+				memcpy(dpk, "DREF\0", 5);
+				float roll_final =  s_gnc_parsed_data.roll* (180.0f/3.1415f); // convert degrees to radians
+				static float roll_final_last = 0.0f;
+				
+				roll_final_last = roll_final_last +  (dt/(dt+(1.0/(2.0*3.1415*10.0))))*(roll_final - roll_final_last); // simple low pass filter with 5 Hz cutoff
+				roll_final_last = roll_final;
+
+				memcpy(dpk + 5, &roll_final, 4);  // float roll angle in deg
+				strcpy(dpk + 9, "sim/flightmodel/position/phi");
+				if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+					perror("Failed to send roll packet");
+				}
+
+				printf("Roll sent to X-Plane: %.3f radians\n", s_gnc_parsed_data.roll);
+
+			
+				/* 6) Send pitch (theta) */
+				memset(dpk, 0, sizeof(dpk));
+				memcpy(dpk, "DREF\0", 5);
+				float pitch_final=  s_gnc_parsed_data.pitch* (180.0f/3.1415f);
+				static float pitch_final_last = 0.0f;
+
+				pitch_final = pitch_final_last + (dt/(dt+(1.0/(2.0*3.1415*10.0))))*(pitch_final - pitch_final_last); // simple low pass filter with 5 Hz cutoff
+				pitch_final_last = pitch_final;
+
+				memcpy(dpk + 5, &pitch_final, 4); // float pitch angle in deg
+				strcpy(dpk + 9, "sim/flightmodel/position/theta");
+				if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+					perror("Failed to send pitch packet");
+				}
+
+				/* 7) Send yaw (psi) */
+				memset(dpk, 0, sizeof(dpk));
+				memcpy(dpk, "DREF\0", 5);
+				float yaw_final=  s_gnc_parsed_data.yaw* (180.0f/3.1415f);
+				memcpy(dpk + 5, &yaw_final, 4);   // float yaw angle in deg
+				strcpy(dpk + 9, "sim/flightmodel/position/psi");
+				if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+					perror("Failed to send yaw packet");
+				}
+
+
+					/* Debug output (optional - remove in production) */
+					//printf("Sent 4 DREF packets (509 bytes each): X=%.3f Y=%.3f Z=%.3f\n", final_x, final_y, final_z);
+				}
+
+
+				/* ---------------------------------------------------------------------------------- */
+							
+
+				
+			} else {
+					/* VEHX method: use NED from your existing data structure */
+
+					/* ================= VEHX: direct copy-paste block (no external socket needed) ================= */
+
+				/* Configure destination: set IP to your X-Plane machine.
+				To broadcast on LAN, set XP_VIS_IP = "255.255.255.255". */
+				static const char *XP_VIS_IP   = "172.20.96.1";
+				static const uint16_t XP_VIS_PORT = 49000;
+
+				/* One-time socket & address for VEHX sending */
+				static int vehx_sock = -1;
+				static struct sockaddr_in vehx_addr;
+				static int vehx_addr_inited = 0;
+
+				if (vehx_sock == -1) {
+					vehx_sock = socket(AF_INET, SOCK_DGRAM, 0);
+					if (vehx_sock < 0) {
+						perror("VEHX socket()");
+					} else {
+						/* Enable broadcast if using a broadcast IP */
+						if (strcmp(XP_VIS_IP, "255.255.255.255") == 0 || strstr(XP_VIS_IP, ".255") != NULL) {
+							int one = 1;
+							if (setsockopt(vehx_sock, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one)) != 0) {
+								perror("VEHX setsockopt(SO_BROADCAST)");
+							}
+						}
+					}
+				}
+
+				if (!vehx_addr_inited) {
+					memset(&vehx_addr, 0, sizeof(vehx_addr));
+					vehx_addr.sin_family = AF_INET;
+					vehx_addr.sin_port   = htons(XP_VIS_PORT);
+					if (inet_pton(AF_INET, XP_VIS_IP, &vehx_addr.sin_addr) != 1) {
+						fprintf(stderr, "VEHX inet_pton failed for IP %s\n", XP_VIS_IP);
+					} else {
+						vehx_addr_inited = 1;
+					}
+				}
+
+				/* Proceed only if socket/address are ready */
+				if (vehx_sock >= 0 && vehx_addr_inited) {
+
+					/* --- Build VEHX payload from your globals --- 
+					Assumptions (change if your units differ):
+						- s_gnc_parsed_data.lat/lon: int degrees × 1e7  -> divide by 1e7
+						- s_gnc_parsed_data.alt    : millimetres         -> divide by 1000.0 to meters
+						- roll/pitch/yaw           : radians             -> convert to degrees
+					*/
+					const float RAD2DEG = 57.29577951308232f;
+
+					/* Optional simple 10 Hz low-pass like your DREF code */
+					static float roll_lp = 0.0f, pitch_lp = 0.0f, yaw_lp = 0.0f;
+					float dt = 1.0f / (float)(s_task_scheduler.xplane_sil_refresh_rate > 0 ?
+											s_task_scheduler.xplane_sil_refresh_rate : 100);
+					const float cutoff_hz = 10.0f;
+					const float tau = 1.0f / (2.0f * 3.14159265358979323846f * cutoff_hz);
+					const float alpha = dt / (dt + tau);
+
+					/* Convert angles */
+					float roll_deg  = s_gnc_parsed_data.roll  * RAD2DEG;
+					float pitch_deg = s_gnc_parsed_data.pitch * RAD2DEG;
+					float yaw_deg   = s_gnc_parsed_data.yaw   * RAD2DEG;
+
+					roll_lp  = roll_lp  + alpha * (roll_deg  - roll_lp);
+					pitch_lp = pitch_lp + alpha * (pitch_deg - pitch_lp);
+					yaw_lp   = yaw_lp   + alpha * (yaw_deg   - yaw_lp);
+
+					/* LLA */
+					double dat_lat = (double)s_gnc_parsed_data.lat / 1e7;     /* degrees */
+					double dat_lon = (double)s_gnc_parsed_data.lon / 1e7;     /* degrees */
+					double dat_ele = (double)s_gnc_parsed_data.alt / 100.0 ;  /* meters MSL */
+
+					/* VEHX fields */
+					int32_t plane_idx     = 0;          /* 0 = main player aircraft */
+					float   veh_psi_true  = yaw_lp;     /* heading true, deg */
+					float   veh_the       = pitch_lp;   /* pitch, deg */
+					float   veh_phi       = roll_lp;    /* roll, deg */
+
+					/* Pack exactly: "VEHX\0" + int32 + 3*double + 3*float = 45 bytes */
+					unsigned char vehx_pkt[45];
+					memset(vehx_pkt, 0, sizeof(vehx_pkt));
+
+					/* 5-byte marker */
+					vehx_pkt[0] = 'V'; vehx_pkt[1] = 'E'; vehx_pkt[2] = 'H'; vehx_pkt[3] = 'X'; vehx_pkt[4] = '\0';
+
+					/* int32 plane index at +5 */
+					memcpy(vehx_pkt + 5,  &plane_idx, 4);
+
+					/* doubles at +9, +17, +25 */
+					memcpy(vehx_pkt + 9,  &dat_lat,  sizeof(double));
+					memcpy(vehx_pkt + 17, &dat_lon,  sizeof(double));
+					memcpy(vehx_pkt + 25, &dat_ele,  sizeof(double));
+
+					/* floats at +33, +37, +41 (psi, the, phi) */
+					memcpy(vehx_pkt + 33, &veh_psi_true, sizeof(float));
+					memcpy(vehx_pkt + 37, &veh_the,      sizeof(float));
+					memcpy(vehx_pkt + 41, &veh_phi,      sizeof(float));
+
+					/* Send */
+					ssize_t sent = sendto(vehx_sock, (const char*)vehx_pkt, sizeof(vehx_pkt), 0,
+										(struct sockaddr*)&vehx_addr, sizeof(vehx_addr));
+					if (sent != (ssize_t)sizeof(vehx_pkt)) {
+						perror("VEHX sendto failed");
+					}
+				}
+				/* ================= end VEHX block ================= */
+
+
+				
+				
+			}
+
+			
+
 
 
 		}
@@ -1403,14 +1523,14 @@ void process_received_message_gnc(S_SerialPort *serial, int message_length, S_DA
 	// 	curr_index = (curr_index + sizeof(float)) % buffer_size;
 	// }
 
-	// memcpy(&parsed_data->lat, &serial->data_buffer[curr_index], sizeof(int));
-	// curr_index = (curr_index + sizeof(int)) % buffer_size;
+	memcpy(&parsed_data->lat, &serial->data_buffer[curr_index], sizeof(int));
+	curr_index = (curr_index + sizeof(int)) % buffer_size;
 
-	// memcpy(&parsed_data->lon, &serial->data_buffer[curr_index], sizeof(int));
-	// curr_index = (curr_index + sizeof(int)) % buffer_size;
+	memcpy(&parsed_data->lon, &serial->data_buffer[curr_index], sizeof(int));
+	curr_index = (curr_index + sizeof(int)) % buffer_size;
 
-	// memcpy(&parsed_data->alt, &serial->data_buffer[curr_index], sizeof(int));
-	// curr_index = (curr_index + sizeof(int)) % buffer_size;
+	memcpy(&parsed_data->alt, &serial->data_buffer[curr_index], sizeof(int));
+	curr_index = (curr_index + sizeof(int)) % buffer_size;
 
 	// motor_cmd[14]
 	// First 8 [0 - 7] motors should have the PWM we got from autopilot in this line

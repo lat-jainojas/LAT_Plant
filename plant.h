@@ -239,7 +239,7 @@ typedef struct {
    // float airspeed;
    // float wind[3];
    // float gyro[3];
-	//int lat, lon, alt;
+   int lat, lon, alt;
    // uint16_t motor_cmd[14];
    // uint16_t actuator_cmd[14];
 	float pos_ned[3]; // NED position
