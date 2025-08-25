@@ -196,12 +196,12 @@ int main()
 
 	// Initialize thread attributes
       pthread_attr_init(&attr);
-  //  pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
-  //  pthread_attr_setschedpolicy(&attr, SCHED_FIFO);  // Real-time policy
+    pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+    //pthread_attr_setschedpolicy(&attr, SCHED_FIFO);  // Real-time policy
 
-    // Set real-time priority (1–99). Higher = more priority.
-  //  param.sched_priority = 80;
-  //  pthread_attr_setschedparam(&attr, &param);
+     //Set real-time priority (1–99). Higher = more priority.
+    param.sched_priority = 80;
+   pthread_attr_setschedparam(&attr, &param);
 
 	// commenting for now as it is not recognising CPU_ZERO, TODO: rajat: 19 July 2025, check if this is needed
     // Optionally set CPU affinity to core 0
@@ -258,7 +258,7 @@ void* main_rt()
 	init_plant();
 
 	// init serial port for GNC
-    fd_serial_gnc = serial_open("/dev/ttyUSB1", 460800);
+    fd_serial_gnc = serial_open("/dev/ttyUSB1", 115200);
 	if (fd_serial_gnc < 0) {
 		fprintf(stderr, "Failed to open serial port for GNC\n");
 		return NULL;
@@ -324,6 +324,8 @@ void* main_rt()
 			float local_ned_x = s_gnc_parsed_data.pos_ned[0];
 			float local_ned_y = s_gnc_parsed_data.pos_ned[1];
 			float local_ned_z = s_gnc_parsed_data.pos_ned[2];
+
+			printf("XPLANE NED: %f %f %f\n", local_ned_x, local_ned_y, local_ned_z);
 
 			/* Convert NED -> EUS (X+ = East, Y+ = Up, Z+ = South) */
 			float local_eus_x = local_ned_y;
@@ -508,7 +510,7 @@ void* main_rt()
 				/* 3) Send local_y */
 				memset(dpk, 0, sizeof(dpk));  // Clear entire packet
 				memcpy(dpk, "DREF\0", 5);     // 5-byte header including null
-				final_y = final_y+1000;
+				final_y = final_y;
 				memcpy(dpk + 5, &final_y, 4); // 4-byte float at offset 5
 				strcpy(dpk + 9, "sim/flightmodel/position/local_y");  // String at offset 9
 				
@@ -526,8 +528,55 @@ void* main_rt()
 					perror("Failed to send local_z packet");
 				}
 
+
+
+			float dt = 1.0/(s_task_scheduler.xplane_sil_refresh_rate);
+							/* 5) Send roll (phi) */
+			memset(dpk, 0, sizeof(dpk));
+			memcpy(dpk, "DREF\0", 5);
+			float roll_final =  s_gnc_parsed_data.roll* (180.0f/3.1415f); // convert degrees to radians
+			static float roll_final_last = 0.0f;
+			
+			roll_final_last = roll_final_last +  (dt/(dt+(1.0/(2.0*3.1415*10.0))))*(roll_final - roll_final_last); // simple low pass filter with 5 Hz cutoff
+			roll_final_last = roll_final;
+
+			memcpy(dpk + 5, &roll_final, 4);  // float roll angle in deg
+			strcpy(dpk + 9, "sim/flightmodel/position/phi");
+			if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+				perror("Failed to send roll packet");
+			}
+
+			printf("Roll sent to X-Plane: %.3f radians\n", s_gnc_parsed_data.roll);
+
+		
+			/* 6) Send pitch (theta) */
+			memset(dpk, 0, sizeof(dpk));
+			memcpy(dpk, "DREF\0", 5);
+			float pitch_final=  s_gnc_parsed_data.pitch* (180.0f/3.1415f);
+			static float pitch_final_last = 0.0f;
+
+			pitch_final = pitch_final_last + (dt/(dt+(1.0/(2.0*3.1415*10.0))))*(pitch_final - pitch_final_last); // simple low pass filter with 5 Hz cutoff
+			pitch_final_last = pitch_final;
+
+			memcpy(dpk + 5, &pitch_final, 4); // float pitch angle in deg
+			strcpy(dpk + 9, "sim/flightmodel/position/theta");
+			if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+				perror("Failed to send pitch packet");
+			}
+
+			/* 7) Send yaw (psi) */
+			memset(dpk, 0, sizeof(dpk));
+			memcpy(dpk, "DREF\0", 5);
+			float yaw_final=  s_gnc_parsed_data.yaw* (180.0f/3.1415f);
+			memcpy(dpk + 5, &yaw_final, 4);   // float yaw angle in deg
+			strcpy(dpk + 9, "sim/flightmodel/position/psi");
+			if (sendto(send_sock, dpk, 509, 0, (struct sockaddr*)&xp_addr, sizeof(xp_addr)) != 509) {
+				perror("Failed to send yaw packet");
+			}
+
+
 				/* Debug output (optional - remove in production) */
-				printf("Sent 4 DREF packets (509 bytes each): X=%.3f Y=%.3f Z=%.3f\n", final_x, final_y, final_z);
+				//printf("Sent 4 DREF packets (509 bytes each): X=%.3f Y=%.3f Z=%.3f\n", final_x, final_y, final_z);
 			}
 
 
@@ -654,7 +703,7 @@ void* main_rt()
 			// v_data_out_socket_udp();
 		}
 
-			// printf("t = %f,  loop_time_dt = %d,  delay_ns = %d,  loop = %d\n",t,loop_time_dt,delay_ns,loop);
+			 //printf("t = %f,  loop_time_dt = %d, t_step_plant = %f,  delay_ns = %d,  loop = %d\n",t,loop_time_dt,t_step_plant,delay_ns,loop);
 			loop = loop + 1;
 	}
 }
@@ -933,7 +982,7 @@ void v_PWM_RPM_Data_Fill()
 		pwm_in[i_memove] = *((uint16_t*)(&rx_data_final_buffer[62 + j_memove]));
 		
 		#ifdef EQUINOX
-		pwm_in[i_memove] = s_gnc_parsed_data.motor_cmd[i_memove];
+		//pwm_in[i_memove] = s_gnc_parsed_data.motor_cmd[i_memove];
 		// printf("pwm_in[%d] = %d\n", i_memove, pwm_in[i_memove]); // Print PWM input values
 		#endif
 
@@ -958,7 +1007,7 @@ void v_PWM_RPM_Data_Fill()
 		pwm_in_servo[i_memove] = *((uint16_t*)( &rx_data_final_buffer[62 + j_memove]));
 
 		#ifdef EQUINOX
-		pwm_in_servo[i_memove] = s_gnc_parsed_data.actuator_cmd[i_memove];
+		//pwm_in_servo[i_memove] = s_gnc_parsed_data.actuator_cmd[i_memove];
         #endif
 
 		j_memove = j_memove + 2;
@@ -1218,6 +1267,7 @@ int receive_data_from_GNC(int fd_serial_gnc,S_SerialPort *serial)
 	if ((data_receive_count<=0) || (serial->data_recv_byte_counter < sizeof(S_DATA_LAT_IN)))
 	{
 		return 0; // no data received
+		printf("Received none\n ");
 	}
 	// Fill the ring buffer from temp_buffer, starting at serial0->head, with wrapping
 	for (int i = 0; i < data_receive_count; i++) {
@@ -1260,13 +1310,22 @@ void process_received_message_gnc(S_SerialPort *serial, int message_length, S_DA
 		bytes_searched++;
 	}
 
-	if ((bytes_searched >= buffer_size) || (bytes_searched < message_length) )
+	 //printf("Header received\n");
+
+	if ((bytes_searched >= buffer_size))
 	{
 		// Header not found or full message not found
-		//printf("Header not found in buffer\n");
+	    printf("Header not found in buffer\n");
 		return;
 	}
 
+	if  (bytes_searched < message_length) 
+	{
+		printf("Message incomplete\n");
+		return; // Full message not yet received
+	}
+
+	 //printf("full message receievd\n");
 	// Calculate checksum from data in ring buffer first
 	uint16_t calc_checksum = 0;
 	int curr_index = header_index; 
@@ -1292,6 +1351,7 @@ void process_received_message_gnc(S_SerialPort *serial, int message_length, S_DA
 		serial->head = 0;
 		serial->data_recv_byte_counter=0;
 		memset(serial->data_buffer, 0, sizeof(serial->data_buffer));
+		 printf("Checksum mismatch\n");
 		return;
 	}
 
@@ -1323,48 +1383,48 @@ void process_received_message_gnc(S_SerialPort *serial, int message_length, S_DA
 	memcpy(&parsed_data->yaw, &serial->data_buffer[curr_index], sizeof(float));
 	curr_index = (curr_index + sizeof(float)) % buffer_size;
 	// vn, ve, vd
-	memcpy(&parsed_data->vn, &serial->data_buffer[curr_index], sizeof(float));
-	curr_index = (curr_index + sizeof(float)) % buffer_size;
-	memcpy(&parsed_data->ve, &serial->data_buffer[curr_index], sizeof(float));
-	curr_index = (curr_index + sizeof(float)) % buffer_size;
-	memcpy(&parsed_data->vd, &serial->data_buffer[curr_index], sizeof(float));
-	curr_index = (curr_index + sizeof(float)) % buffer_size;
+	//memcpy(&parsed_data->vn, &serial->data_buffer[curr_index], sizeof(float));
+	//curr_index = (curr_index + sizeof(float)) % buffer_size;
+	//memcpy(&parsed_data->ve, &serial->data_buffer[curr_index], sizeof(float));
+	//curr_index = (curr_index + sizeof(float)) % buffer_size;
+	//memcpy(&parsed_data->vd, &serial->data_buffer[curr_index], sizeof(float));
+	//curr_index = (curr_index + sizeof(float)) % buffer_size;
 	// airspeed
-	memcpy(&parsed_data->airspeed, &serial->data_buffer[curr_index], sizeof(float));
-	curr_index = (curr_index + sizeof(float)) % buffer_size;
+	//memcpy(&parsed_data->airspeed, &serial->data_buffer[curr_index], sizeof(float));
+	//curr_index = (curr_index + sizeof(float)) % buffer_size;
 	// wind[3]
-	for(int i=0;i<3;i++) {
-		memcpy(&parsed_data->wind[i], &serial->data_buffer[curr_index], sizeof(float));
-		curr_index = (curr_index + sizeof(float)) % buffer_size;
-	}
+	// for(int i=0;i<3;i++) {
+	// 	memcpy(&parsed_data->wind[i], &serial->data_buffer[curr_index], sizeof(float));
+	// 	curr_index = (curr_index + sizeof(float)) % buffer_size;
+	// }
 	// gyro[3]
-	for(int i=0;i<3;i++) {
-		memcpy(&parsed_data->gyro[i], &serial->data_buffer[curr_index], sizeof(float));
-		curr_index = (curr_index + sizeof(float)) % buffer_size;
-	}
+	// for(int i=0;i<3;i++) {
+	// 	memcpy(&parsed_data->gyro[i], &serial->data_buffer[curr_index], sizeof(float));
+	// 	curr_index = (curr_index + sizeof(float)) % buffer_size;
+	// }
 
-	memcpy(&parsed_data->lat, &serial->data_buffer[curr_index], sizeof(int));
-	curr_index = (curr_index + sizeof(int)) % buffer_size;
+	// memcpy(&parsed_data->lat, &serial->data_buffer[curr_index], sizeof(int));
+	// curr_index = (curr_index + sizeof(int)) % buffer_size;
 
-	memcpy(&parsed_data->lon, &serial->data_buffer[curr_index], sizeof(int));
-	curr_index = (curr_index + sizeof(int)) % buffer_size;
+	// memcpy(&parsed_data->lon, &serial->data_buffer[curr_index], sizeof(int));
+	// curr_index = (curr_index + sizeof(int)) % buffer_size;
 
-	memcpy(&parsed_data->alt, &serial->data_buffer[curr_index], sizeof(int));
-	curr_index = (curr_index + sizeof(int)) % buffer_size;
+	// memcpy(&parsed_data->alt, &serial->data_buffer[curr_index], sizeof(int));
+	// curr_index = (curr_index + sizeof(int)) % buffer_size;
 
 	// motor_cmd[14]
 	// First 8 [0 - 7] motors should have the PWM we got from autopilot in this line
-	for(int i=0;i<14;i++) {
-		parsed_data->motor_cmd[i] = (serial->data_buffer[(curr_index + 1) % buffer_size] << 8) | serial->data_buffer[curr_index];
-		curr_index = (curr_index + 2) % buffer_size;
-	}
+	// for(int i=0;i<14;i++) {
+	// 	parsed_data->motor_cmd[i] = (serial->data_buffer[(curr_index + 1) % buffer_size] << 8) | serial->data_buffer[curr_index];
+	// 	curr_index = (curr_index + 2) % buffer_size;
+	// }
 
-	// actuator_cmd[14] 
-	// First 5 (Aileron, Elevator, Rudder, Flaps, Landing Gear) should have the PWM we got from autopilot in this line
-	for(int i=0;i<14;i++) {
-		parsed_data->actuator_cmd[i] = (serial->data_buffer[(curr_index + 1) % buffer_size] << 8) | serial->data_buffer[curr_index];
-		curr_index = (curr_index + 2) % buffer_size;
-	}
+	// // actuator_cmd[14] 
+	// // First 5 (Aileron, Elevator, Rudder, Flaps, Landing Gear) should have the PWM we got from autopilot in this line
+	// for(int i=0;i<14;i++) {
+	// 	parsed_data->actuator_cmd[i] = (serial->data_buffer[(curr_index + 1) % buffer_size] << 8) | serial->data_buffer[curr_index];
+	// 	curr_index = (curr_index + 2) % buffer_size;
+	// }
 
 	// relative position in NED frame of Ardupilot 
 	// X, Y, Z
@@ -1377,6 +1437,10 @@ void process_received_message_gnc(S_SerialPort *serial, int message_length, S_DA
 	// The structure all this is stored in is called "s_gnc_parsed_data"
 
 	parsed_data->checksum = received_checksum;
+
+	serial->head = 0;
+	serial->data_recv_byte_counter=0;
+	memset(serial->data_buffer, 0, sizeof(serial->data_buffer));
 
 	//printf("Motor[3] =  %d\n", parsed_data->motor_cmd[0]);
 }
@@ -1396,9 +1460,9 @@ void v_update_states_via_ardu()
 	float v_ned[3]={0};
 	float v_bd[3]={0};
 
-	v_ned[0] = s_gnc_parsed_data.vn;
-	v_ned[1] = s_gnc_parsed_data.ve;
-	v_ned[2] = s_gnc_parsed_data.vd;
+	//v_ned[0] = s_gnc_parsed_data.vn;
+	//v_ned[1] = s_gnc_parsed_data.ve;
+	//v_ned[2] = s_gnc_parsed_data.vd;
 
 	NED_to_body(v_ned,v_bd);
 
@@ -1406,9 +1470,9 @@ void v_update_states_via_ardu()
 	ideal_plane_state[1]  = v_bd[1];
 	ideal_plane_state[2]  = v_bd[2];
 
-	ideal_plane_state[3]  = s_gnc_parsed_data.gyro[0];
-	ideal_plane_state[4]  = s_gnc_parsed_data.gyro[1];
-	ideal_plane_state[5]  = s_gnc_parsed_data.gyro[2];
+	//ideal_plane_state[3]  = s_gnc_parsed_data.gyro[0];
+	//ideal_plane_state[4]  = s_gnc_parsed_data.gyro[1];
+	//ideal_plane_state[5]  = s_gnc_parsed_data.gyro[2];
 
 	ideal_plane_state[6]  = s_gnc_parsed_data.roll;
 	ideal_plane_state[7]  = s_gnc_parsed_data.pitch;

@@ -34,7 +34,7 @@ void v_update_vehicle_states(float state[])
 	vehicle.V_b_tas[2] = temp3X1_6[2];
 
 	vehicle.tas = sqrtf(vehicle.V_b_tas[0]*vehicle.V_b_tas[0] + vehicle.V_b_tas[1]*vehicle.V_b_tas[1] + vehicle.V_b_tas[2]*vehicle.V_b_tas[2]);
-	vehicle.tas = s_gnc_parsed_data.airspeed;
+	//vehicle.tas = s_gnc_parsed_data.airspeed;
 	vehicle.gs  = sqrtf(vehicle.V_b_gnd[0]*vehicle.V_b_gnd[0] + vehicle.V_b_gnd[1]*vehicle.V_b_gnd[1] + vehicle.V_b_gnd[2]*vehicle.V_b_gnd[2]);
 
 	vehicle.hrz_gnd_speed = sqrtf(vehicle.V_b_gnd[0]*vehicle.V_b_gnd[0] + vehicle.V_b_gnd[1]*vehicle.V_b_gnd[1] );

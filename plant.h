@@ -235,15 +235,14 @@ typedef struct {
     uint16_t msg_length;
 	uint8_t ardu_home_set_done;
 	float roll, pitch, yaw;
-    float vn,ve,vd;
-    float airspeed;
-    float wind[3];
-    float gyro[3];
-	int lat, lon, alt;
-    uint16_t motor_cmd[14];
-    uint16_t actuator_cmd[14];
+   // float vn,ve,vd;
+   // float airspeed;
+   // float wind[3];
+   // float gyro[3];
+	//int lat, lon, alt;
+   // uint16_t motor_cmd[14];
+   // uint16_t actuator_cmd[14];
 	float pos_ned[3]; // NED position
-
     uint16_t checksum;
 }S_DATA_LAT_IN;
 #pragma pack(pop)
